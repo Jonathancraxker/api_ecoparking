@@ -211,15 +211,41 @@ export const registrarEntradaInvitado = async (req, res) => {
         await connection.beginTransaction();
 
         const [invitadoDb] = await connection.query(
-            "SELECT id_cita, id_cajon FROM invitados WHERE id = ?",
+            `SELECT i.id_cita, i.id_cajon, r.fecha_inicio, r.fecha_fin, r.hora_inicio, r.hora_fin, r.estado_cita
+             FROM invitados i
+             INNER JOIN registro_citas r ON i.id_cita = r.id
+             WHERE i.id = ?`,
             [id]
         );
 
         if (invitadoDb.length === 0) {
+            await connection.rollback();
             return res.status(404).json({ message: "Invitado no encontrado" });
         }
 
-        const { id_cita, id_cajon } = invitadoDb[0];
+        const { id_cita, id_cajon, fecha_inicio, fecha_fin, hora_inicio, hora_fin, estado_cita } = invitadoDb[0];
+
+        // --- Validar estado y horario de la cita (hora de Querétaro, UTC-6) ---
+        if (estado_cita !== 'Confirmada' && estado_cita !== 'Pendiente') {
+            await connection.rollback();
+            return res.status(403).json({ message: `No se puede registrar la entrada: la cita está ${estado_cita}.` });
+        }
+
+        const TIMEZONE = '-06:00';
+        const aFecha = (f) => (f instanceof Date ? f.toISOString().slice(0, 10) : String(f).slice(0, 10));
+        const aHora = (h) => String(h).slice(0, 5); // "17:00" o "17:00:00" -> "17:00"
+        const inicioCita = new Date(`${aFecha(fecha_inicio)}T${aHora(hora_inicio)}:00${TIMEZONE}`);
+        const finCita = new Date(`${aFecha(fecha_fin)}T${aHora(hora_fin)}:00${TIMEZONE}`);
+        const ahora = new Date();
+
+        if (ahora < inicioCita) {
+            await connection.rollback();
+            return res.status(403).json({ message: `La cita aún no ha comenzado. La entrada se habilita a las ${aHora(hora_inicio)}.` });
+        }
+        if (ahora > finCita) {
+            await connection.rollback();
+            return res.status(403).json({ message: "La cita ya terminó, no se puede registrar la entrada." });
+        }
 
         if (id_cajon) {
             await connection.query(
